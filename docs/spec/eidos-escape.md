@@ -312,6 +312,32 @@ decoder every frame, and `replay-transcode`'s RGB24 output is byte-identical to
 whole video. A unit test (`test_replay_escape124`) covers a hand-built
 one-superblock frame.
 
+### Encoding
+
+`replay_esc124enc_frame_rgb` (`include/replay/replay_escape124_enc.h`,
+`src/replay_escape124_enc.c`) emits a frame the decoder reproduces exactly, using
+the simplest correct subset of the format. It codes **every superblock** (an intra
+frame, no inter-frame skips) via one **per-superblock codebook** — decoder codebook
+index 0, its initial state, so no codebook-switch bits are needed — with depth 4,
+giving one entry per macroblock slot: entry `sb*16 + k` is superblock `sb`'s slot
+`k`, addressed by a plain 4-bit index the decoder offsets by `sb_index << 4`.
+Placement uses the **explicit-position pattern sub-mode** (leading bit 1 → pattern
+path; sub 1 → "4-bit slot per macroblock"), which never reads the main loop's
+17-bit mask+continue field, so the decoder's dword look-ahead quirk cannot fire.
+Frame flags are `0x850000` (bit 16 = sub-mode, bit 18 = resend codebook 0, bit 23
+= satisfy the `0x7800000` gate).
+
+Because a 124 macroblock is a 4-bit mask over two RGB555 colours, it holds at most
+two distinct colours; each 2×2 is fitted to its least-squares best two colours (all
+16 mask partitions tried, the per-group rounded mean being optimal per partition).
+So a macroblock with ≤2 colours is exact — meaning **any real 124 frame re-encodes
+losslessly** (the same property, and idempotency, that a unit test checks). On
+arbitrary RGB the two-colour-per-2×2 model is high fidelity: an FFmpeg test card
+round-trips at ~43 dB, well above 100/130, at the cost of size (~106 KB/frame at
+320×240 — the per-superblock codebook is not deduplicated and no superblock is
+skipped). Global-codebook dedup and inter-frame skips are the obvious size wins,
+left as follow-ups.
+
 ## Type 130 — YCbCr 2×2-block codec
 
 Codec 130 ("Escape 2.0") is decoded natively by `src/replay_escape130.c`
