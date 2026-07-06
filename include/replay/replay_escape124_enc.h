@@ -20,12 +20,15 @@ extern "C" {
  * losslessly; an arbitrary RGB source is quantised to the best two colours per
  * macroblock (least-squares), so >2-colour regions are approximated.
  *
- * Each call emits one intra frame (all superblocks coded, no inter-frame skips):
- * an 8-byte escape124 frame header (`u32le flags`, `u32le size`) followed by the
- * LSB-first block bitstream. Concatenate frames into ARMovie video chunks as the
- * container requires. The encoder takes the simple, quirk-free encoding path (the
- * explicit-position pattern sub-mode over a per-superblock codebook), avoiding the
- * decoder's main-loop dword look-ahead quirk entirely.
+ * The encoder is stateful: it tracks the exact reconstruction the decoder holds and
+ * emits successive frames as deltas, run-length skipping superblocks that are
+ * unchanged (skips never alter the output, only shrink it). Each frame references a
+ * deduplicated global codebook of just the macroblocks it uses. Output is an 8-byte
+ * escape124 frame header (`u32le flags`, `u32le size`) followed by the LSB-first
+ * block bitstream; concatenate frames into ARMovie video chunks as the container
+ * requires. Placement takes a quirk-free pattern path, avoiding the decoder's
+ * main-loop dword look-ahead quirk entirely. Call the frame functions in display
+ * order; the first frame is a full intra frame.
  */
 typedef struct ReplayEsc124Enc ReplayEsc124Enc;
 

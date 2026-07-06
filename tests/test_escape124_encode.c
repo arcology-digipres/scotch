@@ -117,6 +117,44 @@ int main(void)
 
     replay_esc124_close(dec);
     replay_esc124enc_close(enc);
+
+    /* (4) Inter-frame skips: a frame that changes only one superblock re-encodes to
+     * far fewer bytes than the first, and still decodes exactly. */
+    {
+        ReplayEsc124Enc *e2 = replay_esc124enc_open(W, H);
+        ReplayEsc124 *d2 = replay_esc124_open(W, H);
+        static uint16_t a[W * H];
+        size_t la, lb;
+        if (e2 == NULL || d2 == NULL) { fprintf(stderr, "open2 failed\n"); return 1; }
+        for (my = 0; my < H / 2; my++)
+            for (mx = 0; mx < W / 2; mx++) {
+                uint16_t col = (uint16_t)(((mx + my) & 1) ? 0x7fff : 0x0421);
+                for (x = 0; x < 2; x++)
+                    for (y = 0; y < 2; y++)
+                        a[PX(mx * 2 + x, my * 2 + y)] = col;
+            }
+        la = replay_esc124enc_frame_rgb555(e2, a, out, sizeof out);
+        CHECK(la > 0 && replay_esc124_decode(d2, out, la) == 0, "frame A encodes/decodes");
+
+        a[PX(0, 0)] = a[PX(1, 0)] = a[PX(0, 1)] = a[PX(1, 1)] = 0x1234; /* one macroblock */
+        lb = replay_esc124enc_frame_rgb555(e2, a, out, sizeof out);
+        CHECK(lb > 0 && replay_esc124_decode(d2, out, lb) == 0, "frame B encodes/decodes");
+        CHECK(lb * 2 < la, "one-superblock change is much smaller than the intra frame");
+        fr = replay_esc124_frame(d2);
+        ok = 1;
+        for (y = 0; y < H; y++)
+            for (x = 0; x < W; x++)
+                if ((fr[PX(x, y)] & 0x7fffu) != (a[PX(x, y)] & 0x7fffu)) ok = 0;
+        CHECK(ok, "delta frame decodes to the updated image");
+
+        /* An unchanged frame codes to the 8-byte gated header. */
+        lb = replay_esc124enc_frame_rgb555(e2, a, out, sizeof out);
+        CHECK(lb == 8, "unchanged frame is an 8-byte copy");
+        CHECK(replay_esc124_decode(d2, out, lb) == 0, "copy frame decodes");
+        replay_esc124_close(d2);
+        replay_esc124enc_close(e2);
+    }
+
     if (failures == 0) printf("OK\n");
     return failures != 0;
 }

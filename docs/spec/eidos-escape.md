@@ -314,18 +314,29 @@ one-superblock frame.
 
 ### Encoding
 
-`replay_esc124enc_frame_rgb` (`include/replay/replay_escape124_enc.h`,
-`src/replay_escape124_enc.c`) emits a frame the decoder reproduces exactly, using
-the simplest correct subset of the format. It codes **every superblock** (an intra
-frame, no inter-frame skips) via one **per-superblock codebook** — decoder codebook
-index 0, its initial state, so no codebook-switch bits are needed — with depth 4,
-giving one entry per macroblock slot: entry `sb*16 + k` is superblock `sb`'s slot
-`k`, addressed by a plain 4-bit index the decoder offsets by `sb_index << 4`.
-Placement uses the **explicit-position pattern sub-mode** (leading bit 1 → pattern
-path; sub 1 → "4-bit slot per macroblock"), which never reads the main loop's
-17-bit mask+continue field, so the decoder's dword look-ahead quirk cannot fire.
-Frame flags are `0x850000` (bit 16 = sub-mode, bit 18 = resend codebook 0, bit 23
-= satisfy the `0x7800000` gate).
+`replay_esc124enc_frame_rgb` / `replay_esc124enc_frame_rgb555`
+(`include/replay/replay_escape124_enc.h`, `src/replay_escape124_enc.c`) emit frames
+the decoder reproduces exactly, using a small quirk-free subset of the format. The
+encoder is **stateful**, tracking the exact reconstruction the decoder holds and
+coding each frame as a delta:
+
+- **Global deduplicated codebook** (decoder slot 2): only the *distinct* macroblocks
+  a frame references are sent, so a colour repeated across the picture costs one
+  entry. The decoder starts at codebook index 0, so the frame's first macroblock
+  switches 0→2 once (transition bit); the rest stay on 2. Entry count is a 20-bit
+  field and the index depth is `ilog2(count-1)+1`.
+- **Cheap placement**: the sub==0 pattern path with selector `0xf` hits
+  `pattern_delta`'s default `0xffff` for free (no mask bits), placing all 16 slots
+  in order — read with `idx_crossed = NULL`, so the main-loop dword look-ahead quirk
+  cannot fire.
+- **Inter-frame skips**: superblocks whose reconstruction is unchanged are
+  run-length skipped with the codec's skip VLC (runs capped at its 4230 reach by
+  force-coding). Because the tracked reconstruction is bit-exact, a skip is emitted
+  only when identical, so skips never change the output — only shrink it. A frame
+  with nothing to code is an 8-byte gated header (flags 0 → verbatim copy).
+
+Frame flags are `0x880000` (bit 19 = resend codebook, bit 23 = satisfy the
+`0x7800000` gate).
 
 Because a 124 macroblock is a 4-bit mask over two RGB555 colours, it holds at most
 two distinct colours; each 2×2 is fitted to its least-squares best two colours (all
@@ -333,10 +344,9 @@ two distinct colours; each 2×2 is fitted to its least-squares best two colours 
 So a macroblock with ≤2 colours is exact — meaning **any real 124 frame re-encodes
 losslessly** (the same property, and idempotency, that a unit test checks). On
 arbitrary RGB the two-colour-per-2×2 model is high fidelity: an FFmpeg test card
-round-trips at ~43 dB, well above 100/130, at the cost of size (~106 KB/frame at
-320×240 — the per-superblock codebook is not deduplicated and no superblock is
-skipped). Global-codebook dedup and inter-frame skips are the obvious size wins,
-left as follow-ups.
+(320×240, 48 frames) round-trips at ~43 dB — well above 100/130 — for **~9 KB/frame**
+(the dedup + skips cut it ~12× from the first, all-intra cut, with byte-identical
+output).
 
 ## Type 130 — YCbCr 2×2-block codec
 
