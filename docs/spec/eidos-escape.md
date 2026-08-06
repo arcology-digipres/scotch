@@ -230,6 +230,15 @@ attack-helicopter gameplay); `replay-transcode`'s output is byte-identical to th
 standalone reference decoder, and a unit test (`test_replay_escape122`) covers a
 hand-built one-superblock frame.
 
+### Encoding
+
+`src/replay_escape122_enc.c` encodes PAL8 frames back to this format. It codes each
+2×2 macroblock as uniform or two-colour, delta-codes against the reconstructed
+picture (skipping unchanged superblocks), and uses the pass-1 broadcast to code a
+group of identical macroblocks once. It is format-compatible (the decoder and DOS
+player accept it), not bit-compatible with any Eidos encoder. Re-encoding all 1925
+`tank.rpl` frames is lossless and only ~2% larger than the originals.
+
 ## Type 124 — RGB555 block codec
 
 Codec 124 is the Eidos games "Escape" codec decoded by `WINSDEC.DLL` (`SC_Frame`)
@@ -303,6 +312,42 @@ decoder every frame, and `replay-transcode`'s RGB24 output is byte-identical to
 whole video. A unit test (`test_replay_escape124`) covers a hand-built
 one-superblock frame.
 
+### Encoding
+
+`replay_esc124enc_frame_rgb` / `replay_esc124enc_frame_rgb555`
+(`include/replay/replay_escape124_enc.h`, `src/replay_escape124_enc.c`) emit frames
+the decoder reproduces exactly, using a small quirk-free subset of the format. The
+encoder is **stateful**, tracking the exact reconstruction the decoder holds and
+coding each frame as a delta:
+
+- **Global deduplicated codebook** (decoder slot 2): only the *distinct* macroblocks
+  a frame references are sent, so a colour repeated across the picture costs one
+  entry. The decoder starts at codebook index 0, so the frame's first macroblock
+  switches 0→2 once (transition bit); the rest stay on 2. Entry count is a 20-bit
+  field and the index depth is `ilog2(count-1)+1`.
+- **Cheap placement**: the sub==0 pattern path with selector `0xf` hits
+  `pattern_delta`'s default `0xffff` for free (no mask bits), placing all 16 slots
+  in order — read with `idx_crossed = NULL`, so the main-loop dword look-ahead quirk
+  cannot fire.
+- **Inter-frame skips**: superblocks whose reconstruction is unchanged are
+  run-length skipped with the codec's skip VLC (runs capped at its 4230 reach by
+  force-coding). Because the tracked reconstruction is bit-exact, a skip is emitted
+  only when identical, so skips never change the output — only shrink it. A frame
+  with nothing to code is an 8-byte gated header (flags 0 → verbatim copy).
+
+Frame flags are `0x880000` (bit 19 = resend codebook, bit 23 = satisfy the
+`0x7800000` gate).
+
+Because a 124 macroblock is a 4-bit mask over two RGB555 colours, it holds at most
+two distinct colours; each 2×2 is fitted to its least-squares best two colours (all
+16 mask partitions tried, the per-group rounded mean being optimal per partition).
+So a macroblock with ≤2 colours is exact — meaning **any real 124 frame re-encodes
+losslessly** (the same property, and idempotency, that a unit test checks). On
+arbitrary RGB the two-colour-per-2×2 model is high fidelity: an FFmpeg test card
+(320×240, 48 frames) round-trips at ~43 dB — well above 100/130 — for **~9 KB/frame**
+(the dedup + skips cut it ~12× from the first, all-intra cut, with byte-identical
+output).
+
 ## Type 130 — YCbCr 2×2-block codec
 
 Codec 130 ("Escape 2.0") is decoded natively by `src/replay_escape130.c`
@@ -360,6 +405,33 @@ Validated on all seven 320×240 samples (`Pumpkin`, `Victory`, `cam_start`,
 decoder's RGB output is **byte-identical to the standalone reference decoder**
 (itself bit-exact to `DEC130.DLL`) on every sampled frame. A unit test
 (`test_replay_escape130`) covers a hand-built one-block frame.
+
+### Encoding
+
+Because the block state → RGB render is non-linear, `src/replay_escape130_enc.c`
+encodes at the **block-state level**: given a frame's per-block words and textured
+flags (as the decoder exposes them), it picks the luma/chroma prefix modes
+(SIGNS/COPY/DELTA/ABS, or a full copy) that reproduce each state from its left
+neighbour, delta-coding by skipping unchanged blocks. Re-encoding the decoded
+states of the 130 samples is lossless (identical states, hence identical render)
+and, because it always chooses the cheapest reproducing mode, a few percent
+*smaller* than the originals (e.g. `landing` 96.6%, `intro` 91.1%).
+
+To turn **arbitrary RGB** into Escape 130, `replay_esc130enc_frame_rgb` inverts the
+colour render: at open it renders all 65536 flat states (via
+`replay_esc130_flat_rgb`) and builds a coarse `RGB → (yavg, cb, cr)` lookup, then
+reduces each 2×2 source region to one colour and picks the nearest representable
+flat block. It then also tries a **textured** block — the same base colour plus a
+±luma step per sub-pixel, chosen from the 64 sign patterns (scored with
+`replay_esc130_textured_rgb`) — and keeps whichever fits the four sub-pixels
+better. So any video (e.g. an FFmpeg test card) can be encoded to 130 and played
+back.
+
+Texture recovers intra-block *luma* detail that a single flat colour cannot, so
+its benefit depends on the content: on luma-heavy material (high-contrast line
+art) it is large — a Conway's-life clip goes from 12.6 dB (flat only) to 19.6 dB —
+while on chroma-dominated material it is small, because one chroma pair per block
+is a hard limit (a torture-test colour card only moves ~20.4 → 20.7 dB).
 
 **Sound.** Escape 2.0 movies carry ARMovie sound format 1 (16-bit linear) or
 format **101**, the Eidos "Escape"/WINSTR 4-bit ADPCM. Both are decoded and muxed,
